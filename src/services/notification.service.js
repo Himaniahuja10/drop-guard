@@ -7,12 +7,16 @@ const esc = (s = '') => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<
 const mask = (text, code) => (code ? text.split(code).join('••••••') : text);
 
 /* ---------------- Email (Nodemailer) ---------------- */
+const TIMEOUTS = { connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000 };
+const withTimeout = (promise, ms) =>
+  Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('Email service timed out')), ms))]);
 let transportPromise = null;
 const getTransport = () => {
   if (!transportPromise) {
     transportPromise = (async () => {
       if (env.smtp.host && env.smtp.user) {
         return nodemailer.createTransport({
+          ...TIMEOUTS,
           host: env.smtp.host,
           port: env.smtp.port,
           secure: env.smtp.port === 465,
@@ -23,6 +27,7 @@ const getTransport = () => {
       const acct = await nodemailer.createTestAccount();
       console.log('Using Ethereal test mail account:', acct.user);
       return nodemailer.createTransport({
+        ...TIMEOUTS,
         host: 'smtp.ethereal.email',
         port: 587,
         auth: { user: acct.user, pass: acct.pass },
@@ -36,7 +41,7 @@ const getTransport = () => {
 };
 
 async function sendEmail({ to, subject, text, html, attachments }) {
-  const transport = await getTransport();
+  const transport = await withTimeout(getTransport(), 12000);
   const info = await transport.sendMail({ from: env.smtp.from, to, subject, text, html, attachments });
   return { previewUrl: nodemailer.getTestMessageUrl(info) || undefined };
 }
@@ -87,11 +92,15 @@ async function deliverSms(base, { to, text, code }) {
   }
 }
 
+// In-app notification: stored in the DB and shown in the resident's Notifications page. Always delivered.
+async function deliverApp(base, { subject, text, code }) {
+  await record({ ...base, channel: 'APP', subject, body: mask(text, code), status: 'SENT' });
+  return { channel: 'APP', status: 'SENT' };
+}
+
 /* ---------------- Public API ---------------- */
 
-/** Sent when reception records a package. Moves status RECEIVED -> NOTIFIED. */
-exports.notifyPackageReceived = async (pkg, recipient, code) => {
-  const base = { user: recipient._id, package: pkg._id, type: 'RECEIVED' };
+const receivedMessage = (pkg, recipient, code) => {
   const where = pkg.storageLocation || 'the reception desk';
   const subject = `📦 Package from ${pkg.courier} is waiting at reception`;
   const text =
@@ -109,21 +118,34 @@ exports.notifyPackageReceived = async (pkg, recipient, code) => {
       <p style="color:#666;font-size:12px">Only share this code with someone you trust to collect on your behalf.</p>
     </div>`;
   const smsText = `Package from ${pkg.courier} at reception. ID ${pkg.trackingId}. Pickup code: ${code}`;
+  return { subject, text, html, smsText };
+};
 
+/**
+ * Step 1 (fast, database only): in-app notification and RECEIVED -> NOTIFIED.
+ * Awaited by the request, so staff never wait on mail servers.
+ */
+exports.notifyInApp = async (pkg, recipient, code) => {
+  const { subject, text } = receivedMessage(pkg, recipient, code);
+  const base = { user: recipient._id, package: pkg._id, type: 'RECEIVED' };
+  const result = await deliverApp(base, { subject, text, code });
+  if (pkg.status === 'RECEIVED') {
+    pkg.status = 'NOTIFIED';
+    pkg.history.push({ status: 'NOTIFIED', note: 'Resident notified in-app' });
+    await pkg.save();
+  }
+  return result;
+};
+
+/** Step 2 (slow, network): email + SMS. Run in the background; delivery errors are recorded, not thrown. */
+exports.sendExternal = async (pkg, recipient, code) => {
+  const { subject, text, html, smsText } = receivedMessage(pkg, recipient, code);
+  const base = { user: recipient._id, package: pkg._id, type: 'RECEIVED' };
   const attachments = [{ filename: 'pickup-qr.png', content: await qr.toBuffer(pkg.trackingId, code), cid: 'pickupqr' }];
-
-  const results = await Promise.all([
+  return Promise.all([
     deliverEmail(base, { to: recipient.email, subject, text, html, attachments, code }),
     deliverSms(base, { to: recipient.phone, text: smsText, code }),
   ]);
-
-  if (results.some((r) => r.status === 'SENT') && pkg.status === 'RECEIVED') {
-    const channels = results.filter((r) => r.status === 'SENT').map((r) => r.channel).join(' + ');
-    pkg.status = 'NOTIFIED';
-    pkg.history.push({ status: 'NOTIFIED', note: `Resident notified via ${channels}` });
-    await pkg.save();
-  }
-  return results;
 };
 
 /** Security notice to the resident whenever their package leaves the desk. */
@@ -135,6 +157,7 @@ exports.notifyCollected = async (pkg, recipient, { byName, byRecipient }) => {
   return Promise.all([
     deliverEmail(base, { to: recipient.email, subject, text, html: `<p>${esc(text)}</p>` }),
     deliverSms(base, { to: recipient.phone, text }),
+    deliverApp(base, { subject, text }),
   ]);
 };
 
@@ -157,5 +180,6 @@ exports.notifyReminder = async (pkg, recipient, n, total) => {
   return Promise.all([
     deliverEmail(base, { to: recipient.email, subject, text, html: `<p>${esc(text)}</p>` }),
     deliverSms(base, { to: recipient.phone, text }),
+    deliverApp(base, { subject, text }),
   ]);
 };

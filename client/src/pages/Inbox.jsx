@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Alert, fmt } from '../components/ui.jsx';
 
-const ICON = { EMAIL: '✉️', SMS: '💬' };
+const ICON = { EMAIL: '✉️', SMS: '💬', APP: '🔔' };
 
 export default function Inbox() {
   const [items, setItems] = useState(null);

@@ -51,18 +51,25 @@ exports.createPackage = asyncHandler(async (req, res) => {
     meta: { trackingId, recipient: recipient._id, courier, isHighValue: !!isHighValue },
   });
 
-  // Step 5: notify the resident (email + SMS). Never fail intake if notification fails.
-  let delivery = [];
+  // Notify the resident. In-app is instant (database only); email + SMS go out in the background
+  // so this request never waits on a slow or blocked mail server.
+  let inApp = null;
   try {
-    delivery = await notifications.notifyPackageReceived(pkg, recipient, code);
-    await audit.log(req, 'RESIDENT_NOTIFIED', {
-      entityType: 'Package',
-      entityId: pkg._id,
-      meta: delivery.map((d) => ({ channel: d.channel, status: d.status })),
-    });
+    inApp = await notifications.notifyInApp(pkg, recipient, code);
   } catch (err) {
-    console.error('Notification error:', err.message);
+    console.error('In-app notification error:', err.message);
   }
+  notifications
+    .sendExternal(pkg, recipient, code)
+    .then((results) =>
+      audit.log(req, 'RESIDENT_NOTIFIED', {
+        entityType: 'Package',
+        entityId: pkg._id,
+        meta: [inApp, ...results].filter(Boolean).map((d) => ({ channel: d.channel, status: d.status })),
+      })
+    )
+    .catch((err) => console.error('Email/SMS error:', err.message));
+  const delivery = [inApp, { channel: 'EMAIL', status: 'QUEUED' }, { channel: 'SMS', status: 'QUEUED' }].filter(Boolean);
 
   // Day 2: schedule automatic reminders (stop automatically once collected)
   let remindersScheduled = 0;

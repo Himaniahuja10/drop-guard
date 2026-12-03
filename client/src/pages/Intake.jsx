@@ -80,6 +80,7 @@ export default function Intake() {
           <h3>✅ Recorded: {done.package.trackingId}</h3>
           <p>Status: <strong>{done.package.status}</strong> · {done.remindersScheduled} reminders scheduled</p>
           <h4>Notifications</h4>
+          <p className="muted"><small>In-app is instant. Email and SMS are sent in the background (the email link appears on the resident Notifications page).</small></p>
           <ul>
             {done.notifications.map((n) => (
               <li key={n.channel}>

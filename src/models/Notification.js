@@ -4,7 +4,7 @@ const notificationSchema = new mongoose.Schema(
   {
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     package: { type: mongoose.Schema.Types.ObjectId, ref: 'Package', index: true },
-    channel: { type: String, enum: ['EMAIL', 'SMS'], required: true },
+    channel: { type: String, enum: ['EMAIL', 'SMS', 'APP'], required: true },
     type: { type: String, enum: ['RECEIVED', 'REMINDER', 'COLLECTED', 'ALERT'], required: true },
     to: String,
     subject: String,
