@@ -40,7 +40,38 @@ const getTransport = () => {
   return transportPromise;
 };
 
-async function sendEmail({ to, subject, text, html, attachments }) {
+// Brevo HTTP API (HTTPS, port 443). Inline CID images are not supported there, so the QR is sent as a normal attachment.
+async function sendViaBrevo({ to, subject, text, html, attachments = [] }) {
+  const { key, senderEmail, senderName } = env.brevo;
+  const body = {
+    sender: { name: senderName, email: senderEmail },
+    to: [{ email: to }],
+    subject,
+    textContent: text,
+    htmlContent: (html || `<p>${esc(text)}</p>`).replace(/<img[^>]*cid:pickupqr[^>]*>/g, '<p><i>Your pickup QR is attached (pickup-qr.png).</i></p>'),
+  };
+  if (attachments.length) {
+    body.attachment = attachments.map((a) => ({ name: a.filename, content: Buffer.from(a.content).toString('base64') }));
+  }
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': key, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(`Brevo ${res.status}: ${err.message || 'request failed'}`);
+  }
+  return {};
+}
+
+const useBrevo = () => !!(env.brevo.key && env.brevo.senderEmail);
+console.log('Email provider:', useBrevo() ? 'Brevo API' : env.smtp.host ? 'SMTP' : 'Ethereal test inbox (emails are not delivered)');
+
+async function sendEmail(msg) {
+  if (useBrevo()) return sendViaBrevo(msg);
+  const { to, subject, text, html, attachments } = msg;
   const transport = await withTimeout(getTransport(), 12000);
   const info = await transport.sendMail({ from: env.smtp.from, to, subject, text, html, attachments });
   return { previewUrl: nodemailer.getTestMessageUrl(info) || undefined };
